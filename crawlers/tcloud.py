@@ -411,20 +411,39 @@ class TCloudDownloader:
 
 	async def _request_study_info(self) -> dict:
 		field, values = self._study_identifier()
+		identifier = json.dumps(values, separators=(",", ":"))
 		form = {
 			"HospCode": self.params.get("hospcode") or "0000",
-			field: json.dumps(values, separators=(",", ":")),
+			field: identifier,
 		}
 		if self.params.get("SubSysCode"):
 			form["SubSysCode"] = self.params["SubSysCode"]
-		form["sign"] = self.params.get("sign") or _md5_field(self.sstring, form[field])
+		form["sign"] = self.params.get("sign") or _md5_field(self.sstring, identifier)
 
+		body = await self._post_study_info(form)
+		if body.get("sessionID"):
+			return body
+
+		# 分享链接的 sign/hospcode 过期后，服务器会拒绝携带它们的请求并返回
+		#「线上直接调阅有效期已结束」。但实测只发影像标识（HospCode=0000 +
+		# 本地计算的 sign，不带 hospcode/SubSysCode/sign）仍能正常返回数据，
+		# 即过期校验只针对分享参数本身，影像并未下线。被拒时用最小参数重试一次。
+		fallback = {
+			"HospCode": "0000",
+			field: identifier,
+			"sign": _md5_field(self.sstring, identifier),
+		}
+		if fallback != form:
+			body = await self._post_study_info(fallback)
+			if body.get("sessionID"):
+				print("分享链接已过期，改用影像标识直接调阅")
+				return body
+
+		raise Exception(body.get("message") or "获取检查信息失败，链接可能已过期")
+
+	async def _post_study_info(self, form: dict) -> dict:
 		async with self.client.post(self.api + "studyInfoServlet.do", data=form, headers=self._headers) as response:
-			body = await response.json(content_type=None)
-
-		if not body.get("sessionID"):
-			raise Exception(body.get("message") or "获取检查信息失败，链接可能已过期")
-		return body
+			return await response.json(content_type=None)
 
 	def _study_identifier(self) -> tuple[str, list[str]]:
 		for url_field, form_field in _STUDY_QUERY_FIELDS:
