@@ -42,6 +42,7 @@
   * [m.yzhcloud.com](#myzhcloudcom)
   * [work.sugh.net](#worksughnet)
   * ~~cloudpacs.jdyfy.com~~（已失效）
+  * [pacs.6thhosp.com](#pacs6thhospcom)
 
 ## 使用步骤
 
@@ -138,3 +139,17 @@ URL 格式为`https://work.sugh.net:8002/pc/auth-viewer?clinicalShareToken=<toke
 ```
 python downloader.py <url>
 ```
+
+### pacs.6thhosp.com
+
+上海市第六人民医院的海纳医信 TCloud 查看器，URL 格式为`https://pacs.6thhosp.com:7347/tcloud/TCloudViewer.html?studyUIDs=<base64>&hospcode=<base64>&SubSysCode=<number>&sign=<hex>`。
+
+```
+python downloader.py <url>
+```
+
+> [!NOTE]
+> - 不需要浏览器和密码，只需要链接本身
+> - 通过`dicomImagePixelServlet.do`下载原始分辨率的像素（16 位灰度或 8 位），再用`dicomInfoServlet.do`返回的标签封装成 DICOM，比查看器里另存的 JPEG 清晰
+> - 查看器自带的「下载」按钮对应`downloadServlet.do`，该接口在本站会返回空文件，所以没有使用
+> - 链接里包含多个检查时会分别保存到各自的文件夹
