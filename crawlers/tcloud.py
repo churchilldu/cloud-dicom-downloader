@@ -253,6 +253,12 @@ def _write_dicom(
 	put("WindowWidth", _floats(meta.get("WinWidth") or image.get("WinWidth")))
 
 	put("PixelData", pixel_data)
+
+	# pydicom 默认按 ASCII 编码文本标签，中文序列名会变成 '?'，
+	# 出现非 ASCII 字符时显式声明 GB18030 字符集。
+	if any(isinstance(el.value, str) and not el.value.isascii() for el in ds):
+		ds.SpecificCharacterSet = "GB18030"
+
 	ds.save_as(path, enforce_file_format=True)
 
 
