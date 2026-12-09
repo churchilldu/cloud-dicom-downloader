@@ -17,6 +17,7 @@ import json
 import struct
 import zipfile
 from io import BytesIO
+from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, urlsplit
 
@@ -36,6 +37,22 @@ _WS_USER_NAME = "xx"
 
 _sex_map = {"男": "M", "女": "F"}
 _age_unit_map = {"岁": "Y", "月": "M", "周": "W", "日": "D"}
+
+
+def _suffix_of(filename: str, data: bytes) -> str:
+	"""GetImageFile 返回的原始文件可能是 DICOM、PDF 等，优先用文件名后缀，其次看魔数。"""
+	suffix = Path(filename).suffix.lower()
+	if suffix:
+		return suffix
+	if data[:2] == b"\xff\xd8":
+		return ".jpg"
+	if data[:4] == b"\x89PNG":
+		return ".png"
+	if data[128:132] == b"DICM":
+		return ".dcm"
+	if data[:5] == b"%PDF-":
+		return ".pdf"
+	return ".bin"
 
 
 def _le_int(data: bytes, offset: int) -> int:
@@ -323,13 +340,8 @@ class RJYYDownloader:
 			frame_count = max(_int_or_none(info.get("numOfFrames")) or 1, 1)
 
 			for frame in range(frame_count):
-				is_jpg, payload = await self._request_image(session, access.xeguid, series_index, index, frame)
-				if is_jpg:
-					# 服务器不给原始像素时退而求其次保存 JPEG，至少不丢图。
-					path = dir_.get(index * frame_count + frame, "jpg")
-					path.write_bytes(payload)
-					print(f"警告：影像 {index + 1} 只有 JPEG 版本，已保存为 {path.name}")
-				else:
+				kind, payload, suffix = await self._request_image(session, access.xeguid, series_index, index, frame)
+				if kind == "pixels":
 					pixels = _unzip_pixels(payload, rows, columns, samples, bits_allocated)
 					path = dir_.get(index * frame_count + frame, "dcm")
 					_write_dicom(
@@ -363,37 +375,52 @@ class RJYYDownloader:
 						},
 						image={"SeriesDesc": series_desc},
 					)
+				else:
+					# 服务器不给原始像素时退而求其次保存原始文件或 JPEG，至少不丢图。
+					ext = "jpg" if kind == "jpg" else (suffix[1:] if suffix else "bin")
+					path = dir_.get(index * frame_count + frame, ext)
+					path.write_bytes(payload)
+					if ext != "dcm":
+						print(f"警告：影像 {index + 1} 没有原始像素，已保存为 {path.name}")
 				progress.update(1)
 
-	async def _request_image(self, session: _WebSocketSession, xeguid: str, series_index, index: int, frame: int) -> tuple[bool, bytes]:
+	async def _request_image(self, session: _WebSocketSession, xeguid: str, series_index, index: int, frame: int) -> tuple[str, bytes, str]:
 		"""
-		返回 (是否 JPEG, 负载)。level=2 是 ZIP 压缩的原始像素，被拒绝时退回 level=1 的 JPEG。
+		返回 (种类, 负载, 后缀)：pixels 是 ZIP 压缩的裸像素、需要封装；jpg 是 JPEG；
+		file 是服务器上的原始文件（DICOM、PDF 报告等）。依次尝试原始像素、GetImageFile、JPEG，
+		因为不同部署实现不同：主院没有 GetImageFile，睡眠监测中心这类部署则没有原始像素。
 		"""
-		request = {"index": index, "frameIndex": frame, "level": "2", "tileIndexes": []}
 		try:
 			response, rest = await session.call(
 				"GetImageBinary",
-				{"xeGUID": xeguid, "seriesIndex": series_index, "currentImages": [request], "reservedImages": None},
+				{"xeGUID": xeguid, "seriesIndex": series_index, "currentImages": [{"index": index, "frameIndex": frame, "level": "2", "tileIndexes": []}], "reservedImages": None},
 			)
+			body = response.get("body", {})
+			if body.get("tileIndex", -1) >= 0:
+				raise Exception("服务器按分块返回影像，当前版本不支持")
+			data = _unwrap_frame(rest)
+			if data[:2] == b"PK":
+				return "pixels", data, ""
 		except Exception as error:
-			if "msg format error" not in str(error):
+			if "分块" in str(error):
 				raise
-			response, rest = None, b""
 
-		body = (response or {}).get("body", {})
-		if body.get("tileIndex", -1) >= 0:
-			raise Exception("服务器按分块返回影像，当前版本不支持")
+		try:
+			response, rest = await session.call(
+				"GetImageFile",
+				{"xeGUID": xeguid, "seriesIndex": series_index, "index": index, "frameIndex": frame, "highPriority": True},
+			)
+			data = _unwrap_frame(rest)
+			if data:
+				return "file", data, _suffix_of(_clean(response.get("body", {}).get("filename")), data)
+		except Exception:
+			pass
 
-		data = _unwrap_frame(rest)
-		if response is not None and body.get("level") == 2 and data[:2] == b"PK":
-			return False, data
-
-		request["level"] = "1"
 		response, rest = await session.call(
 			"GetImageBinary",
-			{"xeGUID": xeguid, "seriesIndex": series_index, "currentImages": [request], "reservedImages": None},
+			{"xeGUID": xeguid, "seriesIndex": series_index, "currentImages": [{"index": index, "frameIndex": frame, "level": "1", "tileIndexes": []}], "reservedImages": None},
 		)
-		return True, _unwrap_frame(rest)
+		return "jpg", _unwrap_frame(rest), ""
 
 
 async def run(share_url: str, *args):

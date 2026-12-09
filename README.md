@@ -160,4 +160,4 @@ python downloader.py <url>
 > - 不需要浏览器和密码，分享链接用 shareId 换取短期 token 后走 WebSocket 网关取图
 > - 网关没有实现返回原始 DICOM 的`GetImageFile`命令（查看器界面也只能另存屏幕 JPEG），因此改用`GetImageBinary`的 level=2 请求原始 8/16 位像素，再按`GetImageInfo`返回的标签封装成 DICOM
 > - 查看器链接里的 token 只有约 10 分钟有效期，下载时会一律重新申请，过期与否不影响分享链接
-> - 服务器拒绝原始像素时（level=2 报错或返回 JPEG）会退回保存 JPEG，至少不丢图
+> - 没有原始像素的部署（如睡眠监测中心，片子实为 PDF 报告）会依次退回`GetImageFile`的原始文件和 level=1 的 JPEG，至少不丢图

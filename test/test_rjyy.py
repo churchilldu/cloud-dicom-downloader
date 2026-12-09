@@ -84,11 +84,10 @@ class _FakeSession:
 		return response
 
 
-def _binary_frame(payload: bytes, level: int) -> tuple[dict, bytes]:
-	header = {
-		"head": {"cmdName": "GetImageBinaryRsp", "errCode": 0},
-		"body": {"level": level, "index": 0, "frameIndex": 0, "seriesIndex": 0, "xeGUID": "x"},
-	}
+def _binary_frame(payload: bytes, level: int, body_extra: dict | None = None) -> tuple[dict, bytes]:
+	body = {"level": level, "index": 0, "frameIndex": 0, "seriesIndex": 0, "xeGUID": "x"}
+	body.update(body_extra or {})
+	header = {"head": {"cmdName": "GetImageBinaryRsp", "errCode": 0}, "body": body}
 	rest = struct.pack("<II", len(payload) + 4, len(payload)) + payload
 	return header, rest
 
@@ -96,23 +95,32 @@ def _binary_frame(payload: bytes, level: int) -> tuple[dict, bytes]:
 def test_request_image_prefers_original_zip():
 	payload = b"PK\x03\x04" + b"\0" * 10
 	session = _FakeSession([_binary_frame(payload, 2)])
-	is_jpg, data = asyncio.run(RJYYDownloader("https://x/")._request_image(session, "x", 0, 0, 0))
-	assert (is_jpg, data) == (False, payload)
+	kind, data, suffix = asyncio.run(RJYYDownloader("https://x/")._request_image(session, "x", 0, 0, 0))
+	assert (kind, data, suffix) == ("pixels", payload, "")
 	assert len(session.calls) == 1
 	assert session.calls[0][1]["currentImages"][0]["level"] == "2"
 
 
-def test_request_image_falls_back_after_format_error():
-	jpg = b"\xff\xd8" + b"\0" * 10
-	session = _FakeSession([Exception("msg format error"), _binary_frame(jpg, 1)])
-	is_jpg, data = asyncio.run(RJYYDownloader("https://x/")._request_image(session, "x", 0, 0, 0))
-	assert (is_jpg, data) == (True, jpg)
-	assert session.calls[1][1]["currentImages"][0]["level"] == "1"
+def test_request_image_uses_get_image_file_after_format_error():
+	dicom = b"\0" * 128 + b"DICM" + b"\0" * 10
+	session = _FakeSession([Exception("msg format error"), _binary_frame(dicom, 2, {"filename": "a.dcm"})])
+	kind, data, suffix = asyncio.run(RJYYDownloader("https://x/")._request_image(session, "x", 0, 0, 0))
+	assert (kind, data, suffix) == ("file", dicom, ".dcm")
+	assert session.calls[1][0] == "GetImageFile"
+
+
+def test_request_image_keeps_pdf_report_from_get_image_file():
+	"""睡眠监测中心这类部署没有原始像素，GetImageFile 直接返回 PDF 报告。"""
+	pdf = b"%PDF-1.4" + b"\0" * 10
+	session = _FakeSession([Exception("No Image Found!"), _binary_frame(pdf, 2, {"filename": "x.pdf"})])
+	kind, data, suffix = asyncio.run(RJYYDownloader("https://x/")._request_image(session, "x", 0, 0, 0))
+	assert (kind, data, suffix) == ("file", pdf, ".pdf")
 
 
 def test_request_image_falls_back_when_server_sends_jpg():
 	jpg = b"\xff\xd8" + b"\0" * 10
-	session = _FakeSession([_binary_frame(jpg, 2), _binary_frame(jpg, 1)])
-	is_jpg, data = asyncio.run(RJYYDownloader("https://x/")._request_image(session, "x", 0, 0, 0))
-	assert (is_jpg, data) == (True, jpg)
-	assert len(session.calls) == 2
+	session = _FakeSession([_binary_frame(jpg, 2), Exception("execute failed!"), _binary_frame(jpg, 1)])
+	kind, data, suffix = asyncio.run(RJYYDownloader("https://x/")._request_image(session, "x", 0, 0, 0))
+	assert (kind, data, suffix) == ("jpg", jpg, "")
+	assert len(session.calls) == 3
+	assert session.calls[2][1]["currentImages"][0]["level"] == "1"
