@@ -1,6 +1,11 @@
 import asyncio
+import json
+from unittest.mock import Mock
 
 import pytest
+from aiohttp import ClientResponseError
+
+import crawlers.tcloud as tcloud
 
 # noinspection PyProtectedMember
 from crawlers.tcloud import (
@@ -79,15 +84,23 @@ def test_pick_pixel_layout_rejects_short_data():
 class _FakeResponse:
 	def __init__(self, payload):
 		self._payload = payload
+		self.headers = {}
 
 	async def json(self, content_type=None):
 		return self._payload
+
+	async def read(self):
+		return json.dumps(self._payload).encode()
 
 	async def __aenter__(self):
 		return self
 
 	async def __aexit__(self, *exc_info):
 		return False
+
+
+def _gateway_error(status: int, message: str) -> ClientResponseError:
+	return ClientResponseError(Mock(url=Mock()), (), status=status, message=message)
 
 
 class _FakeClient:
@@ -100,6 +113,22 @@ class _FakeClient:
 	def post(self, url, data=None, headers=None):
 		self.forms.append(dict(data))
 		return _FakeResponse(self._payloads.pop(0))
+
+
+class _FlakyClient(_FakeClient):
+	"""预置项可以是异常，抛出后再返回后续响应，用于测试重试。"""
+
+	def __init__(self, payloads):
+		super().__init__(payloads)
+		self.calls = 0
+
+	def post(self, url, data=None, headers=None):
+		self.calls += 1
+		self.forms.append(dict(data))
+		payload = self._payloads.pop(0)
+		if isinstance(payload, Exception):
+			raise payload
+		return _FakeResponse(payload)
 
 
 _EXPIRED = {"code": 1, "message": "线上直接调阅有效期已结束"}
@@ -139,3 +168,29 @@ def test_expired_share_without_share_params_raises():
 	with pytest.raises(Exception, match="线上直接调阅有效期已结束"):
 		asyncio.run(downloader._request_study_info())
 	assert len(client.forms) == 1
+
+
+async def _no_sleep(_seconds):
+	return None
+
+
+def test_gateway_502_is_retried(monkeypatch):
+	"""医院网关偶发 502，单次抖动不应中断下载。"""
+	monkeypatch.setattr(tcloud.asyncio, "sleep", _no_sleep)
+	client = _FlakyClient([_gateway_error(502, "Bad Gateway"), _OK])
+	downloader = TCloudDownloader(client, "https://pacs.6thhosp.com:7347/tcloud/TCloudViewer.html?studyUIDs=abc%3D%3D")
+
+	body = asyncio.run(downloader._post_study_info({"StudyUID": "abc"}))
+
+	assert body == _OK
+	assert client.calls == 2
+
+
+def test_client_error_is_not_retried(monkeypatch):
+	monkeypatch.setattr(tcloud.asyncio, "sleep", _no_sleep)
+	client = _FlakyClient([_gateway_error(404, "Not Found")])
+	downloader = TCloudDownloader(client, "https://pacs.6thhosp.com:7347/tcloud/TCloudViewer.html?studyUIDs=abc%3D%3D")
+
+	with pytest.raises(ClientResponseError):
+		asyncio.run(downloader._post_study_info({"StudyUID": "abc"}))
+	assert client.calls == 1

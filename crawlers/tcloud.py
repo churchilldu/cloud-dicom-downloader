@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from base64 import b64decode
@@ -38,6 +39,9 @@ _age_pattern = re.compile(r"(\d+)\s*([YMWD])", re.IGNORECASE)
 
 # 一张胶片图可能几十 MB，默认的 5 分钟总超时对慢速网络不够用。
 _pixel_timeout = aiohttp.ClientTimeout(total=None, connect=30, sock_read=300)
+
+# 医院网关偶发 502，单次抖动就会中断整轮下载，遇到网关级错误时退避重试。
+_post_attempts = 3
 
 _SOP_CLASS_BY_MODALITY = {
 	"CT": CTImageStorage,
@@ -441,9 +445,24 @@ class TCloudDownloader:
 
 		raise Exception(body.get("message") or "获取检查信息失败，链接可能已过期")
 
+	async def _post_form(self, url: str, form: dict, timeout: aiohttp.ClientTimeout | None = None) -> tuple[bytes, Any]:
+		kwargs: dict[str, Any] = {"data": form, "headers": self._headers}
+		if timeout is not None:
+			kwargs["timeout"] = timeout
+		for attempt in range(1, _post_attempts + 1):
+			try:
+				async with self.client.post(url, **kwargs) as response:
+					return await response.read(), response.headers
+			except aiohttp.ClientResponseError as error:
+				if error.status < 500 or attempt == _post_attempts:
+					raise
+				print(f"服务器返回 {error.status}，重试请求（{attempt}/{_post_attempts - 1}）…")
+				await asyncio.sleep(2 * attempt)
+		raise AssertionError("重试循环意外退出")
+
 	async def _post_study_info(self, form: dict) -> dict:
-		async with self.client.post(self.api + "studyInfoServlet.do", data=form, headers=self._headers) as response:
-			return await response.json(content_type=None)
+		data, _ = await self._post_form(self.api + "studyInfoServlet.do", form)
+		return json.loads(data.decode("utf-8", "replace"))
 
 	def _study_identifier(self) -> tuple[str, list[str]]:
 		for url_field, form_field in _STUDY_QUERY_FIELDS:
@@ -502,11 +521,11 @@ class TCloudDownloader:
 		if "DaiJiaImg" in reserve3:
 			form["DaiJiaImg"] = "true"
 
-		async with self.client.post(
-			self.api + "dicomImagePixelServlet.do", data=form, headers=self._headers, timeout=_pixel_timeout
-		) as response:
-			pixel_data = await response.read()
-			image_info = response.headers.get("dicomImageInfo") or ""
+		data, headers = await self._post_form(
+			self.api + "dicomImagePixelServlet.do", form, timeout=_pixel_timeout
+		)
+		pixel_data = data
+		image_info = headers.get("dicomImageInfo") or ""
 
 		error = self._pixel_error(image_info)
 		if error:
