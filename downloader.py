@@ -3,7 +3,7 @@ import sys
 
 from yarl import URL
 
-from crawlers import szjudianyun, hinacom, cq12320, shdc, zscloud, ftimage, mtywcloud, yzhcloud, sugh, jdyfy, tcloud
+from crawlers import szjudianyun, hinacom, cq12320, shdc, zscloud, ftimage, mtywcloud, yzhcloud, sugh, jdyfy, tcloud, rjyy
 
 
 async def main():
@@ -33,6 +33,9 @@ async def main():
 	elif "/tcloud/TCloudViewer.html" in address.path:
 		# 海纳医信 TCloud 查看器，各家医院域名不同，按路径匹配。
 		module_ = tcloud
+	elif host.endswith(".rjh.com.cn") or "/webImageRJZYV2/" in address.path:
+		# 瑞金医院医联体的分享页与查看器，同属一个域名体系。
+		module_ = rjyy
 	else:
 		return print("不支持的网站，详情见 README.md")
 

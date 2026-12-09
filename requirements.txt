@@ -4,3 +4,4 @@ tqdm~=4.70
 yarl~=1.25
 pycryptodomex~=3.24
 pydicom~=3.0
+websockets~=17.0
