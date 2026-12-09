@@ -32,6 +32,7 @@
   * [work.sugh.net](#worksughnet)
   * ~~cloudpacs.jdyfy.com~~（已失效）
   * [pacs.6thhosp.com](#pacs6thhospcom)
+  * [lk-pacsview.rjh.com.cn](#lk-pacsview-rjh-com-cn)
 
 ## 使用步骤
 
@@ -143,3 +144,20 @@ python downloader.py <url>
 > - 查看器自带的「下载」按钮对应`downloadServlet.do`，该接口在本站会返回空文件，所以没有使用
 > - 分享链接过期（服务器返回「线上直接调阅有效期已结束」）时，会自动改用仅含影像标识的最小参数重试——实测过期校验只针对分享参数本身，影像仍可正常调阅
 > - 链接里包含多个检查时会分别保存到各自的文件夹
+
+### lk-pacsview.rjh.com.cn
+
+上海瑞金医院医联体的云影像平台，URL 格式支持以下两种：
+
+- 分享页：`https://lk-pacsview.rjh.com.cn/web/fore-end/index.html#/check-detail-share?shareId=<hex>&xeguId=<hex>&unitId=<hex>`
+- 查看器：`https://lk-pacsview.rjh.com.cn/webImageRJZYV2/activeImage.html?&xeguid=<hex>&token=<hex>&sUrl=wss://<host>/<path>`
+
+```
+python downloader.py <url>
+```
+
+> [!NOTE]
+> - 不需要浏览器和密码，分享链接用 shareId 换取短期 token 后走 WebSocket 网关取图
+> - 网关没有实现返回原始 DICOM 的`GetImageFile`命令（查看器界面也只能另存屏幕 JPEG），因此改用`GetImageBinary`的 level=2 请求原始 8/16 位像素，再按`GetImageInfo`返回的标签封装成 DICOM
+> - 查看器链接里的 token 只有约 10 分钟有效期，下载时会一律重新申请，过期与否不影响分享链接
+> - 服务器拒绝原始像素时（level=2 报错或返回 JPEG）会退回保存 JPEG，至少不丢图
